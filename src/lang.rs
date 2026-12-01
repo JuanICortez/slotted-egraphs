@@ -146,6 +146,56 @@ bare_language_child!(
     u128, u64, u32, u16, u8, i128, i64, i32, i16, i8, usize, isize, bool, char, Symbol
 );
 
+// --------- Added Vec<AppliedId> ---------
+
+impl LanguageChildren for Vec<AppliedId> {
+    fn all_slot_occurrences_iter_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        self.iter_mut().flat_map(|a| a.m.values_mut())
+    }
+
+    fn public_slot_occurrences_iter_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        self.iter_mut().flat_map(|a| a.m.values_mut())
+    }
+
+    fn applied_id_occurrences_iter_mut(&mut self) -> impl Iterator<Item = &mut AppliedId> {
+        self.iter_mut()
+    }
+
+    fn all_slot_occurrences_iter(&self) -> impl Iterator<Item = &Slot> {
+        self.iter().flat_map(|a| a.m.values_immut())
+    }
+
+    fn public_slot_occurrences_iter(&self) -> impl Iterator<Item = &Slot> {
+        self.iter().flat_map(|a| a.m.values_immut())
+    }
+
+    fn applied_id_occurrences_iter(&self) -> impl Iterator<Item = &AppliedId> {
+        self.iter()
+    }
+
+    fn to_syntax(&self) -> Vec<SyntaxElem> {
+        self.iter().flat_map(|a| a.to_syntax()).collect()
+    }
+
+    fn from_syntax(elems: &[SyntaxElem]) -> Option<Self> {
+        elems
+            .iter()
+            .map(|e| match e {
+                SyntaxElem::AppliedId(x) => Some(x.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn weak_shape_impl(&mut self, m: &mut (SlotMap, u32)) {
+        for a in self.iter_mut() {
+            a.weak_shape_impl(m);
+        }
+    }
+}
+
+// ----------------------------------
+
 #[derive(Hash, PartialEq, Eq, Debug, Clone, PartialOrd, Ord)]
 pub struct Bind<T> {
     pub slot: Slot,
@@ -208,18 +258,15 @@ impl<L: LanguageChildren> LanguageChildren for Bind<L> {
     }
 }
 
-// TODO: add LanguageChildren definition for tuples.
-
 // --------- Added MultiBind ---------
 
 #[derive(Hash, PartialEq, Eq, Debug, Clone, PartialOrd, Ord)]
 pub struct MultiBind<T> {
     pub slots: Vec<Slot>,
-    pub elem: T
+    pub elem: T,
 }
 
-impl <L: LanguageChildren> LanguageChildren for MultiBind<L> {
-    
+impl<L: LanguageChildren> LanguageChildren for MultiBind<L> {
     fn all_slot_occurrences_iter(&self) -> impl Iterator<Item = &Slot> {
         self.slots
             .iter()
@@ -290,6 +337,118 @@ impl <L: LanguageChildren> LanguageChildren for MultiBind<L> {
             m.0.remove(s);
         }
     }
+}
+
+// ----------------------------------
+
+// --------- Added PartialOrder ---------
+
+type LineIndex = usize;
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LineOrder {
+    pub before: LineIndex,
+    pub after: LineIndex,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+struct PartialOrder {
+    pub elements: Vec<AppliedId>,
+    pub order: Vec<LineOrder>,
+}
+
+impl PartialOrder {
+    // Creates a new PartialOrder from a list of elements and a list of edges (before, after).
+    // There should be no duplicate edges, and the edges should not contain cycles. The edges will be sorted and deduplicated.
+    pub fn new(elements: Vec<AppliedId>, mut edges: Vec<(LineIndex, LineIndex)>) -> Self {
+        edges.sort();
+        edges.dedup();
+
+        let n = elements.len();
+        assert!(
+            edges.iter().all(|&(before, after)| before < n && after < n),
+            "PartialOrder index out of bounds"
+        );
+
+        if !Self::are_acyclic(n, edges.clone()) {
+            panic!("PartialOrder edges contain a cycle");
+        }
+
+        let order = Self::transitive_closure(n, edges)
+            .into_iter()
+            .map(|(before, after)| LineOrder { before, after })
+            .collect();
+
+        PartialOrder { elements, order }
+    }
+
+    // Checks if the edges are acyclic, using Kahn's algorithm. Returns true if acyclic, false if cyclic.
+    fn are_acyclic(cardinality: usize, edges: Vec<(LineIndex, LineIndex)>) -> bool {
+        let mut indegree = vec![0; cardinality];
+
+        for &(_, after) in &edges {
+            indegree[after] += 1;
+        }
+
+        let mut ready: Vec<usize> = (0..cardinality).filter(|&i| indegree[i] == 0).collect();
+        let mut removed = 0;
+
+        while let Some(node) = ready.pop() {
+            removed += 1;
+            for &(_, after) in edges.iter().filter(|&&(x, _)| x == node) {
+                indegree[after] -= 1;
+                if indegree[after] == 0 {
+                    ready.push(after);
+                }
+            }
+        }
+        removed == cardinality
+    }
+
+    // Computes the transitive closure of the edges using Warshall's algorithm, returning a new list of edges that includes all implied edges.
+    fn transitive_closure(cardinality: usize, edges: Vec<(LineIndex, LineIndex)>) -> Vec<(LineIndex, LineIndex)> {
+        let mut closure = vec![vec![false; cardinality]; cardinality];
+
+        for &(before, after) in &edges {
+            closure[before][after] = true;
+        }
+
+        for k in 0..cardinality {
+            for i in 0..cardinality {
+                for j in 0..cardinality {
+                    closure[i][j] = closure[i][j] || (closure[i][k] && closure[k][j]);
+                }
+            }
+        }
+
+        let mut result = Vec::new();
+        for i in 0..cardinality {
+            for j in 0..cardinality {
+                if closure[i][j] {
+                    result.push((i, j));
+                }
+            }
+        }
+        result
+    }
+
+    pub fn transitive_reduction(&self) -> Vec<(LineIndex, LineIndex)> {
+        let n = self.elements.len();
+        let mut reach = vec![vec![false; n]; n];
+        for e in &self.order {
+            reach[e.before][e.after] = true;
+        }
+
+        self.order
+            .iter()
+            .filter(|e| e.before != e.after)
+            .filter(|e| !(0..n).any(|w| reach[e.before][w] && reach[w][e.after]))
+            .map(|e| (e.before, e.after))
+            .collect()
+    }
+}
+
+impl LanguageChildren for PartialOrd {
 }
 
 // ----------------------------------
