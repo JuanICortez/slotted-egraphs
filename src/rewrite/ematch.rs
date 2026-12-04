@@ -3,7 +3,7 @@ use crate::*;
 pub type Subst = HashMap<String, AppliedId>;
 
 #[derive(Default, Clone)]
-struct State {
+pub(crate) struct State {
     // uses egraph slots.
     partial_subst: Subst,
 
@@ -38,6 +38,33 @@ pub(crate) fn ematch_eclass<L: Language, N: Analysis<L>>(
         .map(final_subst)
         .collect()
 }
+
+// ----- Added ematch_from -------
+
+pub(crate) fn ematch_from<L: Language, N: Analysis<L>>(
+    pattern: &Pattern<L>,
+    st: State,
+    id: AppliedId,
+    eg: &EGraph<L, N>,
+) -> Vec<State> {
+    ematch_impl(pattern, st, id, eg)
+}
+
+// ----- Added ematch_from -------
+
+// ----- Added state_key -------
+
+pub(crate) fn state_key(st: &State) -> (Vec<(String, AppliedId)>, SlotMap) {
+    let mut subst: Vec<(String, AppliedId)> = st
+        .partial_subst
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    subst.sort();
+    (subst, st.partial_slotmap.clone())
+}
+
+// ----- Added state_key -------
 
 // ----- Added ematch_all_with_roots -----
 
@@ -162,6 +189,10 @@ fn try_insert_compatible_slotmap_bij(k: Slot, v: Slot, map: &mut SlotMap) -> boo
 }
 
 fn final_subst(s: State) -> Subst {
+    final_subst_with_map(s).0
+}
+
+pub(crate) fn final_subst_with_map(s: State) -> (Subst, SlotMap) {
     let State {
         partial_subst: mut subst,
         partial_slotmap: mut slotmap,
@@ -180,5 +211,5 @@ fn final_subst(s: State) -> Subst {
         *v = v.apply_slotmap(&slotmap);
     }
 
-    subst
+    (subst, slotmap)
 }

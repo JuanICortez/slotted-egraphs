@@ -4,6 +4,9 @@ use std::any::Any;
 mod ematch;
 pub use ematch::*;
 
+mod pomatch;
+pub use pomatch::*;
+
 mod pattern;
 pub use pattern::*;
 
@@ -12,6 +15,9 @@ pub use subst_method::*;
 
 mod searcher_applier;
 pub use searcher_applier::*;
+
+mod po_rewrite;
+pub use po_rewrite::*;
 
 /// An equational rewrite rule.
 pub struct Rewrite<L: Language, N: Analysis<L> = ()> {

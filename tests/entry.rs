@@ -32,6 +32,8 @@ pub use search::*;
 
 mod searcher_applier;
 
+mod po_match;
+
 pub fn singleton_set<T: Eq + Hash + Ord>(t: T) -> SmallHashSet<T> {
     [t].into_iter().collect()
 }

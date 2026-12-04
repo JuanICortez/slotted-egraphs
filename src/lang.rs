@@ -345,21 +345,26 @@ impl<L: LanguageChildren> LanguageChildren for MultiBind<L> {
 
 type LineIndex = usize;
 
+/// An ordering constraint stating that the element at index `before` precedes the one at `after`.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LineOrder {
     pub before: LineIndex,
     pub after: LineIndex,
 }
 
+/// A list of elements together with the precedence constraints between them,
+/// stored as the transitive closure of the constraints.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
-struct PartialOrder {
+pub struct PartialOrder {
     pub elements: Vec<AppliedId>,
     pub order: Vec<LineOrder>,
 }
 
 impl PartialOrder {
-    // Creates a new PartialOrder from a list of elements and a list of edges (before, after).
-    // There should be no duplicate edges, and the edges should not contain cycles. The edges will be sorted and deduplicated.
+    /// Builds a `PartialOrder` from `elements` and `(before, after)` edges.
+    ///
+    /// Sorts and deduplicates the edges, then stores their transitive closure.
+    /// Panics if an edge index is out of bounds or the edges contain a cycle.
     pub fn new(elements: Vec<AppliedId>, mut edges: Vec<(LineIndex, LineIndex)>) -> Self {
         edges.sort();
         edges.dedup();
@@ -382,7 +387,7 @@ impl PartialOrder {
         PartialOrder { elements, order }
     }
 
-    // Checks if the edges are acyclic, using Kahn's algorithm. Returns true if acyclic, false if cyclic.
+    /// Returns whether `edges` over `cardinality` elements contain no cycle (Kahn's algorithm).
     fn are_acyclic(cardinality: usize, edges: Vec<(LineIndex, LineIndex)>) -> bool {
         let mut indegree = vec![0; cardinality];
 
@@ -405,8 +410,11 @@ impl PartialOrder {
         removed == cardinality
     }
 
-    // Computes the transitive closure of the edges using Warshall's algorithm, returning a new list of edges that includes all implied edges.
-    fn transitive_closure(cardinality: usize, edges: Vec<(LineIndex, LineIndex)>) -> Vec<(LineIndex, LineIndex)> {
+    /// Returns `edges` extended with every implied edge, sorted (Warshall's algorithm).
+    fn transitive_closure(
+        cardinality: usize,
+        edges: Vec<(LineIndex, LineIndex)>,
+    ) -> Vec<(LineIndex, LineIndex)> {
         let mut closure = vec![vec![false; cardinality]; cardinality];
 
         for &(before, after) in &edges {
@@ -432,6 +440,7 @@ impl PartialOrder {
         result
     }
 
+    /// Returns the minimal set of edges whose transitive closure equals `self.order`.
     pub fn transitive_reduction(&self) -> Vec<(LineIndex, LineIndex)> {
         let n = self.elements.len();
         let mut reach = vec![vec![false; n]; n];
@@ -448,7 +457,48 @@ impl PartialOrder {
     }
 }
 
-impl LanguageChildren for PartialOrd {
+impl LanguageChildren for PartialOrder {
+    fn all_slot_occurrences_iter_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        self.elements.all_slot_occurrences_iter_mut()
+    }
+
+    fn public_slot_occurrences_iter_mut(&mut self) -> impl Iterator<Item = &mut Slot> {
+        self.elements.public_slot_occurrences_iter_mut()
+    }
+
+    fn applied_id_occurrences_iter_mut(&mut self) -> impl Iterator<Item = &mut AppliedId> {
+        self.elements.applied_id_occurrences_iter_mut()
+    }
+
+    fn all_slot_occurrences_iter(&self) -> impl Iterator<Item = &Slot> {
+        self.elements.all_slot_occurrences_iter()
+    }
+
+    fn public_slot_occurrences_iter(&self) -> impl Iterator<Item = &Slot> {
+        self.elements.public_slot_occurrences_iter()
+    }
+
+    fn applied_id_occurrences_iter(&self) -> impl Iterator<Item = &AppliedId> {
+        self.elements.applied_id_occurrences_iter()
+    }
+
+    fn to_syntax(&self) -> Vec<SyntaxElem> {
+        let mut out = self.elements.to_syntax();
+        out.extend(
+            self.transitive_reduction()
+                .into_iter()
+                .map(|(before, after)| SyntaxElem::String(format!("{} < {}", before, after))),
+        );
+        out
+    }
+
+    fn from_syntax(_: &[SyntaxElem]) -> Option<Self> {
+        None
+    }
+
+    fn weak_shape_impl(&mut self, m: &mut (SlotMap, u32)) {
+        self.elements.weak_shape_impl(m);
+    }
 }
 
 // ----------------------------------
@@ -658,5 +708,80 @@ pub trait Language: Debug + Clone + Hash + Eq + Ord {
             }
         }
         c
+    }
+}
+
+#[cfg(test)]
+mod partial_order_tests {
+    use super::*;
+
+    fn elements(n: usize) -> Vec<AppliedId> {
+        (0..n)
+            .map(|i| AppliedId::new(Id(i), SlotMap::new()))
+            .collect()
+    }
+
+    fn closure_of(po: &PartialOrder) -> Vec<(usize, usize)> {
+        po.order.iter().map(|e| (e.before, e.after)).collect()
+    }
+
+    #[test]
+    fn chain_closure_and_reduction() {
+        let po = PartialOrder::new(elements(3), vec![(0, 1), (1, 2)]);
+        assert_eq!(closure_of(&po), vec![(0, 1), (0, 2), (1, 2)]);
+        assert_eq!(po.transitive_reduction(), vec![(0, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn diamond_reduction_drops_implied_edge() {
+        let po = PartialOrder::new(elements(4), vec![(0, 1), (0, 2), (1, 3), (2, 3), (0, 3)]);
+        assert_eq!(
+            closure_of(&po),
+            vec![(0, 1), (0, 2), (0, 3), (1, 3), (2, 3)]
+        );
+        assert_eq!(
+            po.transitive_reduction(),
+            vec![(0, 1), (0, 2), (1, 3), (2, 3)]
+        );
+    }
+
+    #[test]
+    fn more_edges_than_nodes() {
+        // 3 nodes, 3 edges where node indices reach edges.len() - 1.
+        let po = PartialOrder::new(elements(3), vec![(0, 1), (1, 2), (0, 2)]);
+        assert_eq!(po.transitive_reduction(), vec![(0, 1), (1, 2)]);
+    }
+
+    #[test]
+    fn fewer_edges_than_nodes() {
+        // Used to index out of bounds when sizes came from edges.len().
+        let po = PartialOrder::new(elements(4), vec![(0, 3)]);
+        assert_eq!(closure_of(&po), vec![(0, 3)]);
+        assert_eq!(po.transitive_reduction(), vec![(0, 3)]);
+    }
+
+    #[test]
+    fn empty_order() {
+        let po = PartialOrder::new(elements(3), vec![]);
+        assert!(po.order.is_empty());
+        assert!(po.transitive_reduction().is_empty());
+    }
+
+    #[test]
+    fn duplicate_edges_are_deduplicated() {
+        let po = PartialOrder::new(elements(2), vec![(0, 1), (0, 1)]);
+        assert_eq!(closure_of(&po), vec![(0, 1)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "cycle")]
+    fn cycle_panics() {
+        PartialOrder::new(elements(3), vec![(0, 1), (1, 2), (2, 0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of bounds")]
+    fn out_of_bounds_panics() {
+        PartialOrder::new(elements(2), vec![(0, 2)]);
     }
 }
