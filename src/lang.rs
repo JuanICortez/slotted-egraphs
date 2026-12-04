@@ -444,14 +444,16 @@ impl PartialOrder {
     pub fn transitive_reduction(&self) -> Vec<(LineIndex, LineIndex)> {
         let n = self.elements.len();
         let mut reach = vec![vec![false; n]; n];
+        let mut successors = vec![Vec::new(); n];
         for e in &self.order {
             reach[e.before][e.after] = true;
+            successors[e.before].push(e.after);
         }
 
+        // `order` is transitively closed, so an edge is implied iff a successor reaches its target.
         self.order
             .iter()
-            .filter(|e| e.before != e.after)
-            .filter(|e| !(0..n).any(|w| reach[e.before][w] && reach[w][e.after]))
+            .filter(|e| !successors[e.before].iter().any(|&w| reach[w][e.after]))
             .map(|e| (e.before, e.after))
             .collect()
     }
