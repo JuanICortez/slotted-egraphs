@@ -3,24 +3,28 @@ name = "slotted-egraphs"
 version = "0.0.36"
 edition = "2021"
 description = "E-Graphs with name binding"
-license = "Apache-2.0 OR MIT"
 repository = "https://github.com/memoryleak47/slotted-egraphs/"
-
-[features]
-explanations = []
-checks = []
-profiling = []
+license = "Apache-2.0 OR MIT"
 
 [package.metadata.docs.rs]
 features = ["explanations"]
 
+[features]
+checks = []
+explanations = []
+profiling = []
+
+[[bench]]
+harness = false
+name = "sdql"
+
 [dependencies]
-slotted-egraphs-derive = "=0.0.36"
-#slotted-egraphs-derive = { path = "slotted-egraphs-derive" }
-symbol_table = { version = "0.3", features = ["global"] }
 rustc-hash = "2.1.1"
-vec-collections = "0.4.3"
+slotted-egraphs-derive = "=0.0.36"
 smallvec = "1.14.0"
+# slotted-egraphs-derive = { path = "slotted-egraphs-derive" }
+symbol_table = { version = "0.3", features = ["global"] }
+vec-collections = "0.4.3"
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
@@ -28,7 +32,3 @@ rand = "0.8.5"
 
 [profile.bench]
 debug = true
-
-[[bench]]
-name = "sdql"
-harness = false
