@@ -143,11 +143,42 @@ impl<L: Language> PoSpliceApplier<L> {
         segment_sizes(&self.rewrite, |t| matches!(t, SpliceToken::Ellipsis))
     }
 
+    /// The parts a `?name*` splice can expand to: one per spliceable body of its class.
+    fn splice_parts<N: Analysis<L>>(&self, eg: &EGraph<L, N>, m: &PoMatch<L>, name: &str) -> Vec<Part> {
+        let Some(id) = m.subst.get(name) else {
+            return Vec::new();
+        };
+        eg.enodes_applied(id)
+            .iter()
+            .filter_map(|n| (self.get_splice)(n))
+            .map(|po| Part {
+                elements: po.elements.clone(),
+                order: po.order.clone(),
+            })
+            .collect()
+    }
+
     /// For each non-`...` rhs token, the parts it can expand to under match `m`.
     ///
-    /// An element has one alternative; a splice has one per spliceable body of its class,
-    /// so a splice bound to a class with no such body has none.
-    fn alternatives<N: Analysis<L>>(&self, eg: &mut EGraph<L, N>, m: &PoMatch<L>) -> Vec<Vec<Part>> {
+    /// An element has one alternative and a splice has one per spliceable body. Returns `None`
+    /// before instantiating anything when some splice has no body, so a skipped match adds nothing.
+    fn alternatives<N: Analysis<L>>(
+        &self,
+        eg: &mut EGraph<L, N>,
+        m: &PoMatch<L>,
+    ) -> Option<Vec<Vec<Part>>> {
+        let mut splices = Vec::new();
+        for token in &self.rewrite {
+            if let SpliceToken::Splice(name) = token {
+                let parts = self.splice_parts(eg, m, name);
+                if parts.is_empty() {
+                    return None;
+                }
+                splices.push(parts);
+            }
+        }
+
+        let mut splices = splices.into_iter();
         let mut out = Vec::new();
         for token in &self.rewrite {
             match token {
@@ -156,21 +187,10 @@ impl<L: Language> PoSpliceApplier<L> {
                     elements: vec![pattern_subst(eg, p, &m.subst)],
                     order: Vec::new(),
                 }]),
-                SpliceToken::Splice(name) => out.push(match m.subst.get(name) {
-                    None => Vec::new(),
-                    Some(id) => eg
-                        .enodes_applied(id)
-                        .iter()
-                        .filter_map(|n| (self.get_splice)(n))
-                        .map(|po| Part {
-                            elements: po.elements.clone(),
-                            order: po.order.clone(),
-                        })
-                        .collect(),
-                }),
+                SpliceToken::Splice(_) => out.extend(splices.next()),
             }
         }
-        out
+        Some(out)
     }
 
     /// Groups one choice of parts per token into the replaced segments of the match.
@@ -223,7 +243,10 @@ impl<L: Language, N: Analysis<L>> Applier<L, N> for PoSpliceApplier<L> {
                 m.node.order.iter().map(|e| (e.before, e.after)).collect(),
             );
 
-            for choice in combinations(self.alternatives(eg, &m)) {
+            let Some(alternatives) = self.alternatives(eg, &m) else {
+                continue;
+            };
+            for choice in combinations(alternatives) {
                 let replaced = self.replaced_segments(&m, choice);
                 let Some(po) = splice_po(&old, &replaced) else {
                     continue;
