@@ -25,6 +25,10 @@ pub fn po_of(n: &PoLang) -> Option<&PartialOrder> {
     }
 }
 
+pub fn rebuild_po(_: &PoLang, _: &SlotMap, order: PartialOrder) -> PoLang {
+    PoLang::Po(order)
+}
+
 pub fn add_po(eg: &mut EGraph<PoLang>, elems: &[&str], edges: &[(usize, usize)]) -> AppliedId {
     let elems = elems
         .iter()

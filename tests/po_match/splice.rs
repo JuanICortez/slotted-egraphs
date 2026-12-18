@@ -119,7 +119,7 @@ fn drop_else_rule(get_po: fn(&PoLang) -> Option<&PartialOrder>) -> Rewrite<PoLan
         &["...", "(pair ?c ?e)", "..."],
         &["...", "(pair ?c 0)", "?e*", "..."],
         get_po,
-        PoLang::Po,
+        rebuild_po,
     )
 }
 
@@ -205,7 +205,7 @@ fn mismatched_ellipsis_counts_panic() {
         &["...", "(pair ?c ?e)"],
         &["(pair ?c 0)"],
         po_of,
-        PoLang::Po,
+        rebuild_po,
     );
 }
 
@@ -216,6 +216,6 @@ fn rhs_segment_without_lhs_anchor_panics() {
         &["...", "(pair ?c ?e)"],
         &["(pair ?c 0)", "...", "?e*"],
         po_of,
-        PoLang::Po,
+        rebuild_po,
     );
 }
