@@ -119,7 +119,7 @@ fn drop_else_rule(get_po: fn(&PoLang) -> Option<&PartialOrder>) -> Rewrite<PoLan
         &["...", "(pair ?c ?e)", "..."],
         &["...", "(pair ?c 0)", "?e*", "..."],
         get_po,
-        PoLang::Po,
+        rebuild_po,
     )
 }
 
@@ -174,6 +174,7 @@ fn splicing_an_empty_body_adds_only_the_rebuilt_element() {
         })
         .expect("the rebuilt body");
     assert_eq!(pairs(&rebuilt), vec![(0, 1)]);
+    assert_eq!(po_nodes(&eg, &outer).len(), 2);
 }
 
 #[test]
@@ -181,10 +182,12 @@ fn a_splice_bound_to_a_non_body_is_skipped() {
     let mut eg = EGraph::<PoLang>::default();
     let five = eg.add_expr(RecExpr::parse("5").unwrap());
     let outer = outer_of(&mut eg, five);
+    let classes = eg.ids().len();
 
     apply_rewrites(&mut eg, &[drop_else_rule(po_of)]);
 
     assert_eq!(po_nodes(&eg, &outer).len(), 1);
+    assert_eq!(eg.ids().len(), classes, "a skipped match must add nothing");
 }
 
 #[test]
@@ -192,30 +195,67 @@ fn a_body_the_splice_guard_rejects_is_not_spliced() {
     let mut eg = EGraph::<PoLang>::default();
     let inner = add_po(&mut eg, &["6", "7", "8"], &[(0, 1), (1, 2)]);
     let outer = outer_of(&mut eg, inner);
+    let classes = eg.ids().len();
 
     apply_rewrites(&mut eg, &[drop_else_rule(only_two_element_bodies)]);
 
     assert_eq!(po_nodes(&eg, &outer).len(), 1);
+    assert_eq!(eg.ids().len(), classes, "a skipped match must add nothing");
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "same number of `...`")]
 fn mismatched_ellipsis_counts_panic() {
     let _: Rewrite<PoLang> = po_splice_rewrite(
         &["...", "(pair ?c ?e)"],
         &["(pair ?c 0)"],
         po_of,
-        PoLang::Po,
+        rebuild_po,
     );
 }
 
 #[test]
-#[should_panic]
+#[should_panic(expected = "non-empty lhs segment")]
 fn rhs_segment_without_lhs_anchor_panics() {
     let _: Rewrite<PoLang> = po_splice_rewrite(
         &["...", "(pair ?c ?e)"],
         &["(pair ?c 0)", "...", "?e*"],
         po_of,
-        PoLang::Po,
+        rebuild_po,
     );
+}
+
+#[test]
+fn two_segments_are_spliced_independently() {
+    let mut eg = EGraph::<PoLang>::default();
+    let first = add_po(&mut eg, &["7"], &[]);
+    let second = add_po(&mut eg, &["8", "6"], &[(0, 1)]);
+    let one = eg.add_expr(RecExpr::parse("1").unwrap());
+    let two = eg.add_expr(RecExpr::parse("2").unwrap());
+    let mid = eg.add_expr(RecExpr::parse("5").unwrap());
+    let left = eg.add(PoLang::Pair(one, first));
+    let right = eg.add(PoLang::Pair(two, second));
+    let outer = eg.add(PoLang::Po(PartialOrder::new(
+        vec![left, mid, right],
+        vec![(0, 1), (1, 2)],
+    )));
+    let rule: Rewrite<PoLang> = po_splice_rewrite(
+        &["(pair ?c ?e)", "...", "(pair ?d ?f)"],
+        &["(pair ?c 0)", "?e*", "...", "(pair ?d 0)", "?f*"],
+        po_of,
+        rebuild_po,
+    );
+
+    apply_rewrites(&mut eg, &[rule]);
+
+    let flat = po_nodes(&eg, &outer)
+        .into_iter()
+        .find(|p| p.elements.len() == 6)
+        .expect("both segments spliced");
+    let expected = leaves(&mut eg, &["(pair 1 0)", "7", "5", "(pair 2 0)", "8", "6"]);
+    for (got, want) in flat.elements.iter().zip(&expected) {
+        assert!(same_class(&eg, got, want));
+    }
+    let chain: Vec<_> = (0..6).flat_map(|i| (i + 1..6).map(move |j| (i, j))).collect();
+    assert_eq!(pairs(&flat), chain);
 }

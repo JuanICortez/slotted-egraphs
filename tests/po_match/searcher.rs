@@ -1,6 +1,6 @@
 use super::*;
 
-fn po_search(eg: &EGraph<PoLang>, tokens: &[&str]) -> Vec<PoMatch> {
+fn po_search(eg: &EGraph<PoLang>, tokens: &[&str]) -> Vec<PoMatch<PoLang>> {
     let searcher = PoSearcher {
         pattern: po_tokens(tokens),
         get_po: po_of,
@@ -8,7 +8,7 @@ fn po_search(eg: &EGraph<PoLang>, tokens: &[&str]) -> Vec<PoMatch> {
     searcher.search(eg)
 }
 
-fn sorted_assignments(ms: &[PoMatch]) -> Vec<Vec<usize>> {
+fn sorted_assignments(ms: &[PoMatch<PoLang>]) -> Vec<Vec<usize>> {
     let mut out: Vec<_> = ms.iter().map(|m| m.assignment.clone()).collect();
     out.sort();
     out

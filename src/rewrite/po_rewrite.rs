@@ -5,11 +5,13 @@ use crate::PartialOrder;
 
 /// A match of a partial-order pattern against one [`PartialOrder`] node of an e-class.
 #[derive(Clone, Debug)]
-pub struct PoMatch {
+pub struct PoMatch<L> {
     /// The e-class containing the matched node.
     pub class: Id,
     /// The matched node.
     pub node: PartialOrder,
+    /// The whole e-node that `node` was taken from.
+    pub enode: L,
     pub subst: Subst,
     /// Maps the e-graph slots of `class` to the slots of the pattern.
     pub slotmap: SlotMap,
@@ -17,7 +19,7 @@ pub struct PoMatch {
     pub assignment: Vec<Index>,
 }
 
-impl PoMatch {
+impl<L> PoMatch<L> {
     /// Extends `slotmap` with a fresh pattern slot for every e-graph slot it does not yet cover.
     pub(super) fn complete_slotmap(&self, class: &AppliedId) -> SlotMap {
         let mut map = self.slotmap.clone();
@@ -42,7 +44,7 @@ pub struct PoSearcher<L: Language> {
 }
 
 impl<L: Language, N: Analysis<L>> Searcher<L, N> for PoSearcher<L> {
-    type Match = PoMatch;
+    type Match = PoMatch<L>;
 
     fn search(&self, eg: &EGraph<L, N>) -> Vec<Self::Match> {
         eg.ids()
@@ -70,6 +72,7 @@ impl<L: Language, N: Analysis<L>> Searcher<L, N> for PoSearcher<L> {
                 out.push(PoMatch {
                     class: id,
                     node: po.clone(),
+                    enode: node.clone(),
                     subst,
                     slotmap,
                     assignment: po_match.assignment,
@@ -129,7 +132,7 @@ impl<L: Language, N: Analysis<L>> PoApplier<L, N> {
 }
 
 impl<L: Language, N: Analysis<L>> Applier<L, N> for PoApplier<L, N> {
-    type Match = PoMatch;
+    type Match = PoMatch<L>;
 
     fn apply(&self, eg: &mut EGraph<L, N>, matches: Vec<Self::Match>) -> Vec<Id> {
         let rewrite_elements = self.collect_pattern_elems();
