@@ -255,6 +255,8 @@ fn parse_pattern_nosubst<L: Language>(
         tok = &tok[1..];
 
         let mut syntax_elems = vec![NestedSyntaxElem::String(op.to_string())];
+        // Children written as a bare identifier that parsed as a node: (index, name).
+        let mut bare_nodes: Vec<(usize, String)> = Vec::new();
         loop {
             match tok.get(0) {
                 Some(Token::RParen) => break,
@@ -268,8 +270,15 @@ fn parse_pattern_nosubst<L: Language>(
                 continue;
             }
 
+            let bare = match tok.get(0) {
+                Some(Token::Ident(name)) => Some(name.clone()),
+                _ => None,
+            };
             let (se, tok2) = parse_nested_syntax_elem(tok, depth, get_po)?;
             tok = tok2;
+            if let (Some(name), NestedSyntaxElem::Pattern(_)) = (bare, &se) {
+                bare_nodes.push((syntax_elems.len(), name));
+            }
             syntax_elems.push(se);
         }
         tok = &tok[1..];
@@ -277,21 +286,19 @@ fn parse_pattern_nosubst<L: Language>(
         let has_ellipsis = syntax_elems
             .iter()
             .any(|x| matches!(x, NestedSyntaxElem::Ellipsis));
-        let syntax_elems_mock: Vec<_> = syntax_elems
-            .iter()
-            .filter(|x| !matches!(x, NestedSyntaxElem::Ellipsis))
-            .map(|x| match x {
-                NestedSyntaxElem::String(s) => SyntaxElem::String(s.clone()),
-                NestedSyntaxElem::Slot(s) => SyntaxElem::Slot(*s),
-                NestedSyntaxElem::Pattern(_) => SyntaxElem::AppliedId(AppliedId::null()),
-                NestedSyntaxElem::Ellipsis => unreachable!("ellipses are filtered out above"),
-            })
-            .collect();
-        let Some(node) = L::from_syntax(&syntax_elems_mock) else {
+        let mut node = L::from_syntax(&mock_elems(&syntax_elems));
+        if node.is_none() && !bare_nodes.is_empty() {
+            // A callee named like a nullary node (`return_void`) is a payload.
+            for (i, name) in &bare_nodes {
+                syntax_elems[*i] = NestedSyntaxElem::String(name.clone());
+            }
+            node = L::from_syntax(&mock_elems(&syntax_elems));
+        }
+        let Some(node) = node else {
             return Err(if has_ellipsis {
                 ParseError::EllipsisNotInOrder(op.to_string())
             } else {
-                ParseError::FromSyntaxFailed(syntax_elems_mock)
+                ParseError::FromSyntaxFailed(mock_elems(&syntax_elems))
             });
         };
         if has_ellipsis {
@@ -339,6 +346,19 @@ fn parse_pattern_nosubst<L: Language>(
     }
 }
 
+/// The elements `from_syntax` sees: each child pattern stands in as a null id, each ellipsis is dropped.
+fn mock_elems<L: Language>(elems: &[NestedSyntaxElem<L>]) -> Vec<SyntaxElem> {
+    elems
+        .iter()
+        .filter_map(|x| match x {
+            NestedSyntaxElem::String(s) => Some(SyntaxElem::String(s.clone())),
+            NestedSyntaxElem::Slot(s) => Some(SyntaxElem::Slot(*s)),
+            NestedSyntaxElem::Pattern(_) => Some(SyntaxElem::AppliedId(AppliedId::null())),
+            NestedSyntaxElem::Ellipsis => None,
+        })
+        .collect()
+}
+
 // Like SyntaxElem, but contains Pattern instead of AppliedId.
 enum NestedSyntaxElem<L: Language> {
     Pattern(Pattern<L>),
@@ -359,7 +379,15 @@ fn parse_nested_syntax_elem<L: Language>(
         return Ok((NestedSyntaxElem::String(text.clone()), &tok[1..]));
     }
 
-    parse_pattern::<L>(tok, depth + 1, get_po).map(|(x, rest)| (NestedSyntaxElem::Pattern(x), rest))
+    match parse_pattern::<L>(tok, depth + 1, get_po) {
+        Ok((x, rest)) => Ok((NestedSyntaxElem::Pattern(x), rest)),
+        // A bare `...` is the ellipsis marker, never a payload (a quoted one is).
+        Err(ParseError::FromSyntaxFailed(_)) if matches!(tok.get(0), Some(Token::Ident(i)) if i != "...") => {
+            let Some(Token::Ident(name)) = tok.get(0) else { unreachable!() };
+            Ok((NestedSyntaxElem::String(name.clone()), &tok[1..]))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // print:
