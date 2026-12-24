@@ -81,3 +81,64 @@ fn a_nested_node_child_is_unchanged() {
     let p = parse("(call printf (add 1 2))").unwrap();
     assert!(matches!(&p, Pattern::ENode(PayloadLang::Call(_, _), c) if matches!(c[0], Pattern::ENode(PayloadLang::Add(..), _))));
 }
+
+fn str_expr(s: &str) -> RecExpr<PayloadLang> {
+    RecExpr { node: PayloadLang::Str(Symbol::from(s)), children: vec![] }
+}
+
+fn payload_of(e: &RecExpr<PayloadLang>) -> String {
+    match &e.node {
+        PayloadLang::Str(s) => s.to_string(),
+        other => panic!("not a str: {other:?}"),
+    }
+}
+
+#[test]
+fn plain_payloads_print_bare() {
+    let text = "(call printf (str hello))";
+    assert_eq!(RecExpr::<PayloadLang>::parse(text).unwrap().to_string(), text);
+}
+
+#[test]
+fn payloads_that_need_it_print_quoted() {
+    for text in [
+        r#"(str "a b")"#, r#"(str "")"#, r#"(str "?x")"#, r#"(str "$x")"#, r#"(str ":= 1")"#,
+        r#"(str "...")"#, r#"(str "(call")"#, r#"(str "a\"b")"#, r#"(str "a\\b")"#, r#"(str "a\nb")"#,
+        r#"(str "a\x00b")"#,
+    ] {
+        assert_eq!(RecExpr::<PayloadLang>::parse(text).expect(text).to_string(), text);
+    }
+}
+
+#[test]
+fn a_string_that_looks_like_syntax_stays_a_string() {
+    for (text, payload) in [(r#""?x""#, "?x"), (r#""(call""#, "(call"), (r#""...""#, "..."), (r#"":= 1""#, ":= 1")] {
+        assert_eq!(str_payload(text), Symbol::from(payload));
+    }
+}
+
+#[test]
+fn payloads_round_trip() {
+    let mut cases: Vec<String> = ["", "é", "a\0b", "\n", "\\", "\"", "?x", "...", ":= 1", "(call", "plain"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    cases.push("ab ".repeat(70));
+    let alphabet: Vec<char> = "a ?$:=.()[]\"\\\n\t\0é".chars().collect();
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    for _ in 0..500 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let len = (state >> 60) as usize;
+        let mut s = String::new();
+        for _ in 0..len {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s.push(alphabet[(state >> 33) as usize % alphabet.len()]);
+        }
+        cases.push(s);
+    }
+    for s in cases {
+        let printed = str_expr(&s).to_string();
+        let back = RecExpr::<PayloadLang>::parse(&printed).unwrap_or_else(|e| panic!("{s:?} printed {printed:?}: {e:?}"));
+        assert_eq!(payload_of(&back), s, "printed as {printed}");
+    }
+}

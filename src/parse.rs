@@ -391,6 +391,32 @@ fn parse_nested_syntax_elem<L: Language>(
 }
 
 // print:
+
+/// Writes a payload bare when the tokenizer reads it back as one token, and otherwise quoted with escapes.
+fn print_payload(s: &str) -> String {
+    let needs_quotes = s.is_empty()
+        || s == "..."
+        || s.starts_with(['?', '$'])
+        || s.starts_with(":=")
+        || s.chars().any(|c| c.is_whitespace() || c.is_control() || "()[]\"\\".contains(c));
+    if !needs_quotes {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 impl<L: Language> std::fmt::Display for Pattern<L> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -412,7 +438,7 @@ impl<L: Language> std::fmt::Display for Pattern<L> {
                             write!(f, "{}", slot.to_string())?;
                         }
                         SyntaxElem::String(s) => {
-                            write!(f, "{}", s)?;
+                            write!(f, "{}", print_payload(&s))?;
                         }
                     }
                     if i != n - 1 {
