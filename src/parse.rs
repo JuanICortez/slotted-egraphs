@@ -11,6 +11,7 @@ pub enum ParseError {
     UnexpectedEnd,
     TooDeep,
     EllipsisNotInOrder(String),
+    BadString(String),
 }
 
 #[derive(Debug, Clone)]
@@ -18,6 +19,7 @@ pub enum Token {
     Slot(Slot),    // $42
     Ident(String), // map, 15
     PVar(String),  // ?x
+    Quoted(String), // "a b"
     ColonEquals,   // :=
     LParen,        // (
     RParen,        // )
@@ -45,8 +47,41 @@ fn crop_ident(s: &str) -> Result<(/*ident*/ &str, /*rest*/ &str), ParseError> {
     if out.0.is_empty() {
         return Err(ParseError::TokenState(s.to_string()));
     }
+    if out.0.contains('"') {
+        return Err(ParseError::BadString(format!("a quote inside the token `{}`", out.0)));
+    }
 
     Ok(out)
+}
+
+/// Reads a string body (the text after its opening quote) up to the closing quote, decoding the escapes.
+fn crop_string(s: &str) -> Result<(String, &str), ParseError> {
+    let bad = |what: &str| ParseError::BadString(what.to_string());
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Ok((out, &s[i + 1..])),
+            '\\' => match chars.next().map(|(_, e)| e) {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('x') => {
+                    let hex: String = chars.by_ref().take(2).map(|(_, h)| h).collect();
+                    let byte = (hex.len() == 2)
+                        .then(|| u8::from_str_radix(&hex, 16).ok())
+                        .flatten()
+                        .ok_or_else(|| bad("`\\x` needs two hex digits"))?;
+                    out.push(byte as char);
+                }
+                _ => return Err(bad("unknown escape")),
+            },
+            c => out.push(c),
+        }
+    }
+    Err(bad("unterminated string"))
 }
 
 fn tokenize(mut s: &str) -> Result<Vec<Token>, ParseError> {
@@ -73,6 +108,10 @@ fn tokenize(mut s: &str) -> Result<Vec<Token>, ParseError> {
         } else if s.starts_with(":=") {
             tokens.push(Token::ColonEquals);
             s = &s[2..];
+        } else if s.starts_with('"') {
+            let (text, rst) = crop_string(&s[1..])?;
+            tokens.push(Token::Quoted(text));
+            s = rst;
         } else if s.starts_with('?') {
             let (op, rst) = crop_ident(&s[1..])?;
             tokens.push(Token::PVar(op.to_string()));
@@ -315,6 +354,9 @@ fn parse_nested_syntax_elem<L: Language>(
 ) -> Result<(NestedSyntaxElem<L>, &[Token]), ParseError> {
     if let Some(Token::Slot(slot)) = tok.get(0) {
         return Ok((NestedSyntaxElem::Slot(*slot), &tok[1..]));
+    }
+    if let Some(Token::Quoted(text)) = tok.get(0) {
+        return Ok((NestedSyntaxElem::String(text.clone()), &tok[1..]));
     }
 
     parse_pattern::<L>(tok, depth + 1, get_po).map(|(x, rest)| (NestedSyntaxElem::Pattern(x), rest))
