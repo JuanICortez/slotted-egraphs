@@ -11,6 +11,7 @@ pub enum ParseError {
     UnexpectedEnd,
     TooDeep,
     EllipsisNotInOrder(String),
+    BadString(String),
 }
 
 #[derive(Debug, Clone)]
@@ -18,6 +19,7 @@ pub enum Token {
     Slot(Slot),    // $42
     Ident(String), // map, 15
     PVar(String),  // ?x
+    Quoted(String), // "a b"
     ColonEquals,   // :=
     LParen,        // (
     RParen,        // )
@@ -45,8 +47,41 @@ fn crop_ident(s: &str) -> Result<(/*ident*/ &str, /*rest*/ &str), ParseError> {
     if out.0.is_empty() {
         return Err(ParseError::TokenState(s.to_string()));
     }
+    if out.0.contains('"') {
+        return Err(ParseError::BadString(format!("a quote inside the token `{}`", out.0)));
+    }
 
     Ok(out)
+}
+
+/// Reads a string body (the text after its opening quote) up to the closing quote, decoding the escapes.
+fn crop_string(s: &str) -> Result<(String, &str), ParseError> {
+    let bad = |what: &str| ParseError::BadString(what.to_string());
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Ok((out, &s[i + 1..])),
+            '\\' => match chars.next().map(|(_, e)| e) {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('x') => {
+                    let hex: String = chars.by_ref().take(2).map(|(_, h)| h).collect();
+                    let byte = (hex.len() == 2)
+                        .then(|| u8::from_str_radix(&hex, 16).ok())
+                        .flatten()
+                        .ok_or_else(|| bad("`\\x` needs two hex digits"))?;
+                    out.push(byte as char);
+                }
+                _ => return Err(bad("unknown escape")),
+            },
+            c => out.push(c),
+        }
+    }
+    Err(bad("unterminated string"))
 }
 
 fn tokenize(mut s: &str) -> Result<Vec<Token>, ParseError> {
@@ -73,6 +108,10 @@ fn tokenize(mut s: &str) -> Result<Vec<Token>, ParseError> {
         } else if s.starts_with(":=") {
             tokens.push(Token::ColonEquals);
             s = &s[2..];
+        } else if s.starts_with('"') {
+            let (text, rst) = crop_string(&s[1..])?;
+            tokens.push(Token::Quoted(text));
+            s = rst;
         } else if s.starts_with('?') {
             let (op, rst) = crop_ident(&s[1..])?;
             tokens.push(Token::PVar(op.to_string()));
@@ -216,6 +255,8 @@ fn parse_pattern_nosubst<L: Language>(
         tok = &tok[1..];
 
         let mut syntax_elems = vec![NestedSyntaxElem::String(op.to_string())];
+        // Children written as a bare identifier that parsed as a node: (index, name).
+        let mut bare_nodes: Vec<(usize, String)> = Vec::new();
         loop {
             match tok.get(0) {
                 Some(Token::RParen) => break,
@@ -229,63 +270,20 @@ fn parse_pattern_nosubst<L: Language>(
                 continue;
             }
 
+            let bare = match tok.get(0) {
+                Some(Token::Ident(name)) => Some(name.clone()),
+                _ => None,
+            };
             let (se, tok2) = parse_nested_syntax_elem(tok, depth, get_po)?;
             tok = tok2;
+            if let (Some(name), NestedSyntaxElem::Pattern(_)) = (bare, &se) {
+                bare_nodes.push((syntax_elems.len(), name));
+            }
             syntax_elems.push(se);
         }
         tok = &tok[1..];
 
-        let has_ellipsis = syntax_elems
-            .iter()
-            .any(|x| matches!(x, NestedSyntaxElem::Ellipsis));
-        let syntax_elems_mock: Vec<_> = syntax_elems
-            .iter()
-            .filter(|x| !matches!(x, NestedSyntaxElem::Ellipsis))
-            .map(|x| match x {
-                NestedSyntaxElem::String(s) => SyntaxElem::String(s.clone()),
-                NestedSyntaxElem::Slot(s) => SyntaxElem::Slot(*s),
-                NestedSyntaxElem::Pattern(_) => SyntaxElem::AppliedId(AppliedId::null()),
-                NestedSyntaxElem::Ellipsis => unreachable!("ellipses are filtered out above"),
-            })
-            .collect();
-        let Some(node) = L::from_syntax(&syntax_elems_mock) else {
-            return Err(if has_ellipsis {
-                ParseError::EllipsisNotInOrder(op.to_string())
-            } else {
-                ParseError::FromSyntaxFailed(syntax_elems_mock)
-            });
-        };
-        if has_ellipsis {
-            let get_po = get_po
-                .filter(|f| f(&node).is_some())
-                .ok_or_else(|| ParseError::EllipsisNotInOrder(op.to_string()))?;
-            let tokens = syntax_elems
-                .into_iter()
-                .filter_map(|x| match x {
-                    NestedSyntaxElem::Pattern(pat) => Some(PoToken::Elem(pat)),
-                    NestedSyntaxElem::Ellipsis => Some(PoToken::Ellipsis),
-                    NestedSyntaxElem::String(_) | NestedSyntaxElem::Slot(_) => None,
-                })
-                .collect();
-            return Ok((
-                Pattern::Po {
-                    template: node,
-                    tokens,
-                    get_po: PoGetter(get_po),
-                },
-                tok,
-            ));
-        }
-        let syntax_elems = syntax_elems
-            .into_iter()
-            .filter_map(|x| match x {
-                NestedSyntaxElem::Pattern(pat) => Some(pat),
-                NestedSyntaxElem::String(_) | NestedSyntaxElem::Slot(_) => None,
-                NestedSyntaxElem::Ellipsis => unreachable!("handled above"),
-            })
-            .collect();
-        let re = Pattern::ENode(node, syntax_elems);
-        Ok((re, tok))
+        finish_node(op, syntax_elems, bare_nodes, get_po).map(|pat| (pat, tok))
     } else {
         let Token::Ident(op) = first else {
             return Err(ParseError::ParseState(to_vec(tok)));
@@ -298,6 +296,82 @@ fn parse_pattern_nosubst<L: Language>(
         let pat = Pattern::ENode(node, Vec::new());
         Ok((pat, tok))
     }
+}
+
+/// Builds the pattern for a parenthesised node from its parsed children (kept out of the recursive parser's frame).
+#[inline(never)]
+fn finish_node<L: Language>(
+    op: &str,
+    mut syntax_elems: Vec<NestedSyntaxElem<L>>,
+    bare_nodes: Vec<(usize, String)>,
+    get_po: Option<GetPo<L>>,
+) -> Result<Pattern<L>, ParseError> {
+    let has_ellipsis = syntax_elems
+        .iter()
+        .any(|x| matches!(x, NestedSyntaxElem::Ellipsis));
+    let mut node = build_node(&syntax_elems);
+    if node.is_none() && !bare_nodes.is_empty() {
+        // A callee named like a nullary node (`return_void`) is a payload.
+        for (i, name) in &bare_nodes {
+            syntax_elems[*i] = NestedSyntaxElem::String(name.clone());
+        }
+        node = build_node(&syntax_elems);
+    }
+    let Some(node) = node else {
+        return Err(if has_ellipsis {
+            ParseError::EllipsisNotInOrder(op.to_string())
+        } else {
+            ParseError::FromSyntaxFailed(mock_elems(&syntax_elems))
+        });
+    };
+    if has_ellipsis {
+        let get_po = get_po
+            .filter(|f| f(&node).is_some())
+            .ok_or_else(|| ParseError::EllipsisNotInOrder(op.to_string()))?;
+        let tokens = syntax_elems
+            .into_iter()
+            .filter_map(|x| match x {
+                NestedSyntaxElem::Pattern(pat) => Some(PoToken::Elem(pat)),
+                NestedSyntaxElem::Ellipsis => Some(PoToken::Ellipsis),
+                NestedSyntaxElem::String(_) | NestedSyntaxElem::Slot(_) => None,
+            })
+            .collect();
+        return Ok(Pattern::Po {
+            template: node,
+            tokens,
+            get_po: PoGetter(get_po),
+        });
+    }
+    let syntax_elems = syntax_elems
+        .into_iter()
+        .filter_map(|x| match x {
+            NestedSyntaxElem::Pattern(pat) => Some(pat),
+            NestedSyntaxElem::String(_) | NestedSyntaxElem::Slot(_) => None,
+            NestedSyntaxElem::Ellipsis => unreachable!("handled above"),
+        })
+        .collect();
+    Ok(Pattern::ENode(node, syntax_elems))
+}
+
+/// Builds the node for `elems`, refusing one that dropped a string element (the derived `from_syntax` ignores trailing ones).
+fn build_node<L: Language>(elems: &[NestedSyntaxElem<L>]) -> Option<L> {
+    let count = |syntax: &[SyntaxElem]| syntax.iter().filter(|e| matches!(e, SyntaxElem::String(_))).count();
+    let mock = mock_elems(elems);
+    let node = L::from_syntax(&mock)?;
+    (count(&node.to_syntax()) == count(&mock)).then_some(node)
+}
+
+/// The elements `from_syntax` sees: each child pattern stands in as a null id, each ellipsis is dropped.
+fn mock_elems<L: Language>(elems: &[NestedSyntaxElem<L>]) -> Vec<SyntaxElem> {
+    elems
+        .iter()
+        .filter_map(|x| match x {
+            NestedSyntaxElem::String(s) => Some(SyntaxElem::String(s.clone())),
+            NestedSyntaxElem::Slot(s) => Some(SyntaxElem::Slot(*s)),
+            NestedSyntaxElem::Pattern(_) => Some(SyntaxElem::AppliedId(AppliedId::null())),
+            NestedSyntaxElem::Ellipsis => None,
+        })
+        .collect()
 }
 
 // Like SyntaxElem, but contains Pattern instead of AppliedId.
@@ -313,14 +387,54 @@ fn parse_nested_syntax_elem<L: Language>(
     depth: usize,
     get_po: Option<GetPo<L>>,
 ) -> Result<(NestedSyntaxElem<L>, &[Token]), ParseError> {
-    if let Some(Token::Slot(slot)) = tok.get(0) {
-        return Ok((NestedSyntaxElem::Slot(*slot), &tok[1..]));
+    match tok.get(0) {
+        Some(Token::Slot(slot)) => Ok((NestedSyntaxElem::Slot(*slot), &tok[1..])),
+        Some(Token::Quoted(text)) => Ok((NestedSyntaxElem::String(text.clone()), &tok[1..])),
+        _ => match parse_pattern::<L>(tok, depth + 1, get_po) {
+            Ok((x, rest)) => Ok((NestedSyntaxElem::Pattern(x), rest)),
+            Err(e) => bare_payload(tok, e),
+        },
     }
+}
 
-    parse_pattern::<L>(tok, depth + 1, get_po).map(|(x, rest)| (NestedSyntaxElem::Pattern(x), rest))
+/// Reads a bare identifier that is not a node as a payload; any other error stands (a bare `...` is never a payload).
+#[inline(never)]
+fn bare_payload<L: Language>(tok: &[Token], error: ParseError) -> Result<(NestedSyntaxElem<L>, &[Token]), ParseError> {
+    match (error, tok.get(0)) {
+        (ParseError::FromSyntaxFailed(_), Some(Token::Ident(name))) if name != "..." => {
+            Ok((NestedSyntaxElem::String(name.clone()), &tok[1..]))
+        }
+        (error, _) => Err(error),
+    }
 }
 
 // print:
+
+/// Writes a payload bare when the tokenizer reads it back as one token, and otherwise quoted with escapes.
+fn print_payload(s: &str) -> String {
+    let needs_quotes = s.is_empty()
+        || s == "..."
+        || s.starts_with(['?', '$'])
+        || s.starts_with(":=")
+        || s.chars().any(|c| c.is_whitespace() || c.is_control() || "()[]\"\\".contains(c));
+    if !needs_quotes {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 impl<L: Language> std::fmt::Display for Pattern<L> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -342,7 +456,7 @@ impl<L: Language> std::fmt::Display for Pattern<L> {
                             write!(f, "{}", slot.to_string())?;
                         }
                         SyntaxElem::String(s) => {
-                            write!(f, "{}", s)?;
+                            write!(f, "{}", print_payload(&s))?;
                         }
                     }
                     if i != n - 1 {
