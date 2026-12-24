@@ -142,3 +142,12 @@ fn payloads_round_trip() {
         assert_eq!(payload_of(&back), s, "printed as {printed}");
     }
 }
+
+#[test]
+fn a_stray_child_is_never_silently_dropped() {
+    for bad in ["(add ?a ?b oops)", r#"(add ?a ?b "oops")"#, "(nop extra)"] {
+        let parsed = parse(bad);
+        assert!(matches!(parsed, Err(ParseError::FromSyntaxFailed(_))), "{bad}: {parsed:?}");
+    }
+    assert!(parse("(call printf ?a)").is_ok());
+}

@@ -286,13 +286,13 @@ fn parse_pattern_nosubst<L: Language>(
         let has_ellipsis = syntax_elems
             .iter()
             .any(|x| matches!(x, NestedSyntaxElem::Ellipsis));
-        let mut node = L::from_syntax(&mock_elems(&syntax_elems));
+        let mut node = build_node(&syntax_elems);
         if node.is_none() && !bare_nodes.is_empty() {
             // A callee named like a nullary node (`return_void`) is a payload.
             for (i, name) in &bare_nodes {
                 syntax_elems[*i] = NestedSyntaxElem::String(name.clone());
             }
-            node = L::from_syntax(&mock_elems(&syntax_elems));
+            node = build_node(&syntax_elems);
         }
         let Some(node) = node else {
             return Err(if has_ellipsis {
@@ -344,6 +344,14 @@ fn parse_pattern_nosubst<L: Language>(
         let pat = Pattern::ENode(node, Vec::new());
         Ok((pat, tok))
     }
+}
+
+/// Builds the node for `elems`, refusing one that dropped a string element (the derived `from_syntax` ignores trailing ones).
+fn build_node<L: Language>(elems: &[NestedSyntaxElem<L>]) -> Option<L> {
+    let count = |syntax: &[SyntaxElem]| syntax.iter().filter(|e| matches!(e, SyntaxElem::String(_))).count();
+    let mock = mock_elems(elems);
+    let node = L::from_syntax(&mock)?;
+    (count(&node.to_syntax()) == count(&mock)).then_some(node)
 }
 
 /// The elements `from_syntax` sees: each child pattern stands in as a null id, each ellipsis is dropped.
